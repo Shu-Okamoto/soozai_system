@@ -164,6 +164,7 @@
       <button class="nav-item" onclick="showPage('shipments')"  id="nav-shipments">🚚 出荷登録</button>
       <button class="nav-item" onclick="showPage('specs')"      id="nav-specs">📄 商品規格書</button>
       <button class="nav-item admin-only" onclick="showPage('invoice')" id="nav-invoice">🧾 請求書</button>
+      <button class="nav-item admin-only" onclick="showPage('shiplabels')" id="nav-shiplabels">🏷 送り状CSV</button>
     </div>
     <div class="nav-group admin-only">
       <div class="nav-label">管理者業務</div>
@@ -689,7 +690,7 @@ function showPage(page) {
   document.getElementById('page-title').textContent = titles[page]||'';
   ({plan:renderPlanPage,actual:renderActualPage,nextplan:renderNextPlanPage,report:renderReportPage,
     menu:renderMenuPage,order:renderOrderPage,checklist:renderChecklistPage,monthly:renderMonthlyPage,yearly:renderYearlyPage,master:renderMasterPage,categories:renderCategoriesPage,channels:renderChannelsPage,orderproducts:renderOrderProductsPage,suppliers:renderSuppliersPage,pricelist:renderPriceListPage,deliverydests:renderDeliveryDestPage,issuer:renderIssuerPage,members:renderMembersPage,
-    production:renderProductionPage,inventory:renderInventoryPage,shipments:renderShipmentsPage,specs:renderSpecsPage,invoice:renderInvoicePage,shipplan:renderShipPlanAnalysisPage,shipanalysis:renderShipAnalysisPage,
+    production:renderProductionPage,inventory:renderInventoryPage,shipments:renderShipmentsPage,specs:renderSpecsPage,invoice:renderInvoicePage,shiplabels:renderShipLabelsPage,shipplan:renderShipPlanAnalysisPage,shipanalysis:renderShipAnalysisPage,
     adminplan:renderAdminPlanPage,adminmenu:renderAdminMenuPage,adminshifts:renderAdminShiftsPage,import:renderImportPage})[page]?.();
 }
 
@@ -4753,6 +4754,90 @@ function renderInvoiceList() {
 }
 
 // ── 出荷ベースの売上分析（日別明細＋取引先別／商品別／納品先別）──
+// ═══ 送り状CSV（福山通運 iSTAR / 佐川急便 e飛伝）──────
+let shipLabelStart = '';
+let shipLabelEnd = '';
+async function renderShipLabelsPage() {
+  setLoading();
+  if (!shipLabelStart || !shipLabelEnd) {
+    const [y,m] = currentDate.slice(0,7).split('-').map(Number);
+    shipLabelStart = _saFirst(y,m); shipLabelEnd = _saLast(y,m);
+  }
+  const start = shipLabelStart, end = shipLabelEnd;
+  const rows = await fetch(`${API}/shipping-labels?start=${start}&end=${end}`).then(r=>r.json()).catch(()=>[]);
+  window._shipLabels = Array.isArray(rows) ? rows : [];
+  const incomplete = window._shipLabels.filter(r=>!r.complete).length;
+  const body = window._shipLabels.length ? window._shipLabels.map(r=>{
+    const addr = r.complete
+      ? `〒${esc(r.zip)} ${esc(r.address)}`
+      : `<span style="color:#c62828">⚠ 住所/電話 未登録</span>`;
+    return `<tr>
+      <td class="text-center"><input type="checkbox" class="sl-check" data-id="${r.shipment_id}" ${r.complete?'checked':''}></td>
+      <td class="text-center" style="white-space:nowrap">${(r.delivery_date||'').slice(5)||'―'}</td>
+      <td style="text-align:left">${esc(r.channel_name||'')}</td>
+      <td style="text-align:left">${esc(r.dest_name||'―')}</td>
+      <td style="text-align:left;font-size:12px;color:var(--text2)">${addr}${r.phone?`　☎${esc(r.phone)}`:''}</td>
+      <td style="text-align:left">${esc(r.product_name||'')}</td>
+      <td class="text-right">${fmt(r.qty)}</td>
+      <td class="text-center"><input type="number" min="1" class="sl-boxes" data-id="${r.shipment_id}" value="1" style="width:56px;text-align:center"></td>
+    </tr>`;
+  }).join('') : '';
+  document.getElementById('content').innerHTML = `
+    <div style="max-width:980px;margin:0 auto">
+      <div class="alert alert-warn no-print" style="margin-bottom:12px">
+        出荷登録（1明細＝1送り状）から、運送会社の送り状発行システム取込用CSVを書き出します。
+        届け先は住所べた書き（名前・〒・住所・電話）で出力します。<br>
+        <b>※ CSVの列レイアウトは暫定です。</b>実際のiSTAR／e飛伝の取込テンプレートに合わせて調整しますので、取込テストの結果を教えてください。
+      </div>
+      <div class="no-print" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <label style="font-size:13px;color:var(--text2)">納品予定日</label>
+        <input type="date" value="${start}" onchange="shipLabelStart=this.value;renderShipLabelsPage()" style="font-size:13px">
+        <span style="color:var(--text3)">〜</span>
+        <input type="date" value="${end}" onchange="shipLabelEnd=this.value;renderShipLabelsPage()" style="font-size:13px">
+        <button class="btn btn-secondary btn-sm" onclick="shipLabelStart='';shipLabelEnd='';renderShipLabelsPage()">今月</button>
+        <label style="font-size:13px;color:var(--text2);margin-left:8px">運送会社</label>
+        <select id="sl-carrier" style="font-size:13px">
+          <option value="fukutsu">福山通運（iSTAR）</option>
+          <option value="sagawa">佐川急便（e飛伝III）</option>
+        </select>
+        <div style="margin-left:auto"><button class="btn btn-primary btn-sm" onclick="exportShipLabelsCsv()">⬇ 送り状CSVを書き出す</button></div>
+      </div>
+      ${incomplete?`<div class="alert alert-warn no-print" style="margin-bottom:10px">⚠ 住所または電話が未登録の出荷が <b>${incomplete}</b> 件あります（既定で選択解除）。納品先マスタに住所・電話を登録するか、チェックを入れれば空欄のまま書き出せます。</div>`:''}
+      <div class="card"><div class="table-wrap"><table>
+        <thead><tr>
+          <th class="text-center"><input type="checkbox" id="sl-all" onclick="document.querySelectorAll('.sl-check').forEach(c=>c.checked=this.checked)" checked></th>
+          <th>納品予定日</th><th style="text-align:left">取引先</th><th style="text-align:left">届け先</th>
+          <th style="text-align:left">住所・電話</th><th style="text-align:left">品名</th><th>数量</th><th>個口数</th>
+        </tr></thead>
+        <tbody>${body||'<tr><td colspan="8" class="text-muted text-center" style="padding:40px">この期間（納品予定日）の出荷がありません。</td></tr>'}</tbody>
+      </table></div></div>
+    </div>`;
+  // 住所未登録の行は既定で選択解除（上の checked 属性で対応済み）。全選択チェックは状態に合わせる。
+  const all = document.getElementById('sl-all');
+  if (all) all.checked = window._shipLabels.length>0 && window._shipLabels.every(r=>r.complete);
+}
+
+async function exportShipLabelsCsv() {
+  const carrier = document.getElementById('sl-carrier').value;
+  const checks = [...document.querySelectorAll('.sl-check:checked')];
+  if (!checks.length) { showToast('対象を選択してください', true); return; }
+  const items = checks.map(c=>({
+    shipment_id: +c.dataset.id,
+    boxes: +(document.querySelector(`.sl-boxes[data-id="${c.dataset.id}"]`)?.value || 1)
+  }));
+  showToast('書き出し中...');
+  const res = await fetch(`${API}/shipping-labels/csv`, {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({carrier, items})});
+  if (!res.ok) { showToast('書き出しに失敗しました', true); return; }
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `送り状_${carrier==='fukutsu'?'福山':'佐川'}_${shipLabelStart}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  showToast(`${items.length}件を書き出しました`);
+}
+
 let shipAnalysisView = 'date';
 let shipAnalysisStart = '';
 let shipAnalysisEnd = '';
@@ -5223,6 +5308,8 @@ async function renderIssuerPage() {
           <div class="form-group"><label>振込先・口座番号</label><input type="text" id="iss-bank" value="${f('bank')}" placeholder="○○銀行 △△支店 普通 1234567"></div>
           <div class="form-group"><label>ロゴ画像URL</label><input type="text" id="iss-logo" value="${f('logo_url')}" placeholder="https://..."></div>
           <div id="iss-logo-prev" style="margin-top:4px">${iss?.logo_url?`<img src="${esc(iss.logo_url)}" style="max-height:60px;max-width:200px;object-fit:contain">`:''}</div>
+          <div class="form-group" style="margin-top:16px"><label>福山通運 荷送人コード（送り状CSV用）</label><input type="text" id="iss-fukutsu" value="${f('fukutsu_shipper_code')}" placeholder="iSTARに登録済みの自社コード"></div>
+          <div class="form-group"><label>佐川急便 お客様コード（送り状CSV用・任意）</label><input type="text" id="iss-sagawa" value="${f('sagawa_customer_code')}" placeholder="任意"></div>
           <button class="btn btn-primary" style="margin-top:14px" onclick="saveIssuer()">💾 保存</button>
         </div>
       </div>
@@ -5238,6 +5325,8 @@ async function saveIssuer() {
     phone:   document.getElementById('iss-phone').value.trim(),
     bank:    document.getElementById('iss-bank').value.trim(),
     logo_url:document.getElementById('iss-logo').value.trim(),
+    fukutsu_shipper_code: document.getElementById('iss-fukutsu').value.trim(),
+    sagawa_customer_code: document.getElementById('iss-sagawa').value.trim(),
   };
   const r = await fetch(`${API}/issuer`, {method:'PUT', headers:{'Content-Type':'application/json'},
     body: JSON.stringify(body)}).then(r=>r.json()).catch(()=>null);

@@ -682,7 +682,8 @@ def update_issuer():
     d = request.json or {}; did = dept_id()
     dep = get_dept(); cfg = dep.get('config') or {}
     issuer = dict(cfg.get('issuer') or {})
-    for f in ('name','zip','address','phone','bank','logo_url','reg_no'):
+    for f in ('name','zip','address','phone','bank','logo_url','reg_no',
+              'fukutsu_shipper_code','sagawa_customer_code'):
         if f in d: issuer[f] = d[f]
     cfg['issuer'] = issuer
     sb.table('hq_departments').update({'config':cfg}).eq('id',did).execute()
@@ -1066,6 +1067,117 @@ def invoice_send_month_cron():
         results = [_send_one_invoice(iv, iss, month, dp.get('code', 'tsukemono')) for iv in invoices]
         out.append({'dept': dp.get('code'), 'month': month, **_summarize(results)})
     return jsonify({'ok': True, 'month': month, 'departments': out})
+
+# ─── 送り状CSV連携（福山通運 iSTAR / 佐川急便 e飛伝）[漬物部] ──────
+# 出荷登録（1明細＝1送り状）から、各社の送り状発行システム取込用CSVを書き出す。
+# 届け先は住所べた書き（名前・〒・住所・電話）。個口数は書き出し時に指定（既定1）。
+# ※ 列レイアウトは暫定。各社アカウントの取込テンプレート仕様に合わせて要調整。
+def _ymd_slash(s):
+    s = (s or '')[:10]
+    return s.replace('-', '/') if s else ''
+
+def _resolve_label_rows(did, start, end, status=None, ids=None):
+    """出荷(納品予定日 start〜end)を送り状1行ずつに展開し、届け先住所を解決して返す。"""
+    q = sb.table('hq_shipments').select('*').eq('department_id', did)
+    if ids:
+        q = q.in_('id', ids)
+    else:
+        q = q.gte('delivery_date', start).lte('delivery_date', end)
+        if status:
+            q = q.eq('status', status)
+    ships = q.order('delivery_date').order('id').execute().data or []
+    prods = {p['id']: p['name'] for p in sb.table('hq_products').select('id,name').eq('department_id', did).execute().data}
+    chans = {c['id']: c for c in sb.table('hq_channels').select('id,name,zip,address,phone').eq('department_id', did).execute().data}
+    dests = {d['id']: d for d in sb.table('hq_delivery_destinations').select('id,name,zip,address,phone').eq('department_id', did).execute().data}
+    rows = []
+    for s in ships:
+        did_ = s.get('dest_id')
+        if did_ and did_ in dests:
+            dd = dests[did_]
+            name = dd.get('name') or s.get('dest_name') or ''
+            zip_, addr, tel = dd.get('zip',''), dd.get('address',''), dd.get('phone','')
+            src = 'dest'
+        elif not (s.get('dest_name') or '').strip():
+            ci = chans.get(s['channel_id'], {})
+            name = ci.get('name', '')
+            zip_, addr, tel = ci.get('zip',''), ci.get('address',''), ci.get('phone','')
+            src = 'channel'
+        else:
+            name = s.get('dest_name') or ''
+            zip_, addr, tel = '', '', ''
+            src = 'adhoc'
+        is_freight = s.get('item_type') == 'freight'
+        pname = (s.get('item_name') or '送料') if is_freight else prods.get(s.get('product_id'), '')
+        rows.append({
+            'shipment_id': s['id'], 'order_date': s.get('order_date',''),
+            'delivery_date': s.get('delivery_date',''), 'status': s.get('status',''),
+            'channel_id': s['channel_id'], 'channel_name': chans.get(s['channel_id'],{}).get('name',''),
+            'dest_name': name, 'zip': zip_ or '', 'address': addr or '', 'phone': tel or '',
+            'addr_source': src, 'product_name': pname, 'qty': s.get('qty',0) or 0,
+            'complete': bool(name and zip_ and addr and tel),
+        })
+    return rows
+
+@app.route('/api/shipping-labels', methods=['GET'])
+def get_shipping_labels():
+    did = dept_id()
+    start = request.args.get('start'); end = request.args.get('end')
+    if not (start and end):
+        return jsonify({'ok': False, 'error': 'start/end が必要です'}), 400
+    return jsonify(_resolve_label_rows(did, start, end, request.args.get('status')))
+
+def _csv_fukutsu(rows, iss, boxes):
+    """福山通運 iSTAR 取込CSV（住所べた書き・ヘッダ有）【暫定レイアウト】。"""
+    shipper = (iss or {}).get('fukutsu_shipper_code', '')
+    header = ['荷送人コード','お届け先電話番号','お届け先郵便番号','お届け先住所',
+              'お届け先住所(続き)','お届け先名称','個数','品名','出荷予定日','代引金額','便種','備考']
+    out = [header]
+    for r in rows:
+        out.append([shipper, r['phone'], r['zip'], r['address'], '', r['dest_name'],
+                    boxes.get(r['shipment_id'], 1), r['product_name'],
+                    _ymd_slash(r['delivery_date']), '', '', ''])
+    return out
+
+def _csv_sagawa(rows, iss, boxes):
+    """佐川急便 e飛伝III 取込CSV（住所べた書き・ヘッダ有）【暫定レイアウト】。"""
+    header = ['お届け先コード','お届け先電話番号','お届け先郵便番号','お届け先住所1','お届け先住所2',
+              'お届け先名称1','ご依頼主電話番号','ご依頼主郵便番号','ご依頼主住所1','ご依頼主名称1',
+              '出荷個数','品名1','出荷予定日','代引金額','クール区分','備考']
+    si = (iss or {})
+    out = [header]
+    for r in rows:
+        out.append(['', r['phone'], r['zip'], r['address'], '', r['dest_name'],
+                    si.get('phone',''), si.get('zip',''), si.get('address',''), si.get('name',''),
+                    boxes.get(r['shipment_id'], 1), r['product_name'],
+                    _ymd_slash(r['delivery_date']), '', '', ''])
+    return out
+
+@app.route('/api/shipping-labels/csv', methods=['POST'])
+def shipping_labels_csv():
+    """選択した出荷から送り状CSVを生成（CP932）。body: {carrier, items:[{shipment_id,boxes}]}"""
+    did = dept_id()
+    d = request.json or {}
+    carrier = d.get('carrier')
+    items = d.get('items') or []
+    if carrier not in ('fukutsu', 'sagawa'):
+        return jsonify({'ok': False, 'error': 'carrier は fukutsu か sagawa'}), 400
+    if not items:
+        return jsonify({'ok': False, 'error': '対象が選択されていません'}), 400
+    ids = [int(it['shipment_id']) for it in items if it.get('shipment_id')]
+    boxes = {int(it['shipment_id']): max(1, int(it.get('boxes') or 1)) for it in items if it.get('shipment_id')}
+    rowmap = {r['shipment_id']: r for r in _resolve_label_rows(did, None, None, ids=ids)}
+    rows = [rowmap[i] for i in ids if i in rowmap]  # 選択順を保持
+    builder = _csv_fukutsu if carrier == 'fukutsu' else _csv_sagawa
+    dep = get_dept(); iss = (dep.get('config') or {}).get('issuer') or {}
+    table = builder(rows, iss, boxes)
+    import csv, io
+    sio = io.StringIO()
+    csv.writer(sio, lineterminator='\r\n').writerows(table)
+    data = sio.getvalue().encode('cp932', errors='replace')
+    from io import BytesIO
+    label = '福山' if carrier == 'fukutsu' else '佐川'
+    fname = f'送り状_{label}_{today_jst().isoformat()}.csv'
+    return send_file(BytesIO(data), mimetype='text/csv', as_attachment=True, download_name=fname)
 
 # ─── 売上分析（納品予定日ベース・漬物部）──────
 def _shift_year(date_str, delta):
