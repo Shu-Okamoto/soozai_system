@@ -466,6 +466,16 @@ async function initData() {
   }
 }
 
+// メンバーは全部署共有（本部で追加・編集）。別部署/別セッションでの追加を
+// 開いているセッションにも反映するため、メンバー一覧を使うページで取り直す。
+async function refreshMembers() {
+  try {
+    const m = await fetch(`${API}/members`).then(r=>r.json());
+    if (Array.isArray(m)) cachedMembers = m;
+  } catch(e) { /* 失敗時は既存キャッシュを維持 */ }
+  return cachedMembers;
+}
+
 async function loadBentoOrders(targetDate) {
   if (currentDept !== 'bento') { cachedBentoOrders = []; return; }  // 弁当アプリ配達注文は弁当部のみ
   cachedBentoOrders = await fetch(`${API}/bento/orders?date=${targetDate}`).then(r=>r.json()).catch(()=>[]);
@@ -1308,6 +1318,7 @@ async function renderActualPage() {
     return;
   }
   setLoading();
+  await refreshMembers();   // 本部で追加されたメンバーを反映
   const date = currentDate;
   const mondayStr = getMondayOf(date);
   const [actuals, shifts, shiftPlans, menus, savedInfo] = await Promise.all([
@@ -3803,6 +3814,7 @@ async function deleteOrderProduct(id, name) {
 //    「確定」で在庫反映＋売上日報生成（製造高＝自社製造数×単価）。確定後も修正可。
 async function renderProductionPage() {
   setLoading();
+  await refreshMembers();   // 本部で追加されたメンバーを反映
   const date = currentDate;
   const [manu, cons, shifts, report] = await Promise.all([
     fetch(`${API}/production?date=${date}&kind=manufacture`).then(r=>r.json()).catch(()=>[]),
@@ -5364,6 +5376,7 @@ async function copyPrevWeekMenus(dstMonday) {
 
 async function renderAdminShiftsPage() {
   setLoading();
+  await refreshMembers();   // 本部で追加されたメンバーを反映
   const mondayStr = getMondayOf(currentDate);
   const days = getWeekDays(mondayStr);
   const DOW = ['月','火','水','木','金','土'];
