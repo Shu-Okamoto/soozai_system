@@ -4769,6 +4769,14 @@ function renderInvoiceList() {
 // ═══ 送り状CSV（福山通運 iSTAR / 佐川急便 e飛伝）──────
 let shipLabelStart = '';
 let shipLabelEnd = '';
+let shipLabelCarrier = 'fukutsu';
+// 選択中の運送会社での出力可否：マスタID連携 'id' / 住所べた書き 'addr' / 不可 'none'
+function _slReady(r, carrier) {
+  const id = carrier === 'fukutsu' ? r.fukutsu_id : r.sagawa_id;
+  if (id) return 'id';
+  if (r.zip && r.address && r.phone) return 'addr';
+  return 'none';
+}
 async function renderShipLabelsPage() {
   setLoading();
   if (!shipLabelStart || !shipLabelEnd) {
@@ -4778,27 +4786,11 @@ async function renderShipLabelsPage() {
   const start = shipLabelStart, end = shipLabelEnd;
   const rows = await fetch(`${API}/shipping-labels?start=${start}&end=${end}`).then(r=>r.json()).catch(()=>[]);
   window._shipLabels = Array.isArray(rows) ? rows : [];
-  const incomplete = window._shipLabels.filter(r=>!r.complete).length;
-  const body = window._shipLabels.length ? window._shipLabels.map(r=>{
-    const addr = r.complete
-      ? `〒${esc(r.zip)} ${esc(r.address)}`
-      : `<span style="color:#c62828">⚠ 住所/電話 未登録</span>`;
-    return `<tr>
-      <td class="text-center"><input type="checkbox" class="sl-check" data-id="${r.shipment_id}" ${r.complete?'checked':''}></td>
-      <td class="text-center" style="white-space:nowrap">${(r.delivery_date||'').slice(5)||'―'}</td>
-      <td style="text-align:left">${esc(r.channel_name||'')}</td>
-      <td style="text-align:left">${esc(r.dest_name||'―')}</td>
-      <td style="text-align:left;font-size:12px;color:var(--text2)">${addr}${r.phone?`　☎${esc(r.phone)}`:''}</td>
-      <td style="text-align:left">${esc(r.product_name||'')}</td>
-      <td class="text-right">${fmt(r.qty)}</td>
-      <td class="text-center"><input type="number" min="1" class="sl-boxes" data-id="${r.shipment_id}" value="1" style="width:56px;text-align:center"></td>
-    </tr>`;
-  }).join('') : '';
   document.getElementById('content').innerHTML = `
     <div style="max-width:980px;margin:0 auto">
       <div class="alert alert-warn no-print" style="margin-bottom:12px">
         出荷登録（1明細＝1送り状）から、運送会社の送り状発行システム取込用CSVを書き出します。
-        届け先は住所べた書き（名前・〒・住所・電話）で出力します。<br>
+        納品先マスタに<b>マスタID（福山／佐川）が登録されていればID連携を優先</b>し、無ければ住所べた書きで出力します。宛先名は<b>納品場所名</b>（未設定時は納品先名）を使用。<br>
         <b>※ CSVの列レイアウトは暫定です。</b>実際のiSTAR／e飛伝の取込テンプレートに合わせて調整しますので、取込テストの結果を教えてください。
       </div>
       <div class="no-print" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
@@ -4808,25 +4800,62 @@ async function renderShipLabelsPage() {
         <input type="date" value="${end}" onchange="shipLabelEnd=this.value;renderShipLabelsPage()" style="font-size:13px">
         <button class="btn btn-secondary btn-sm" onclick="shipLabelStart='';shipLabelEnd='';renderShipLabelsPage()">今月</button>
         <label style="font-size:13px;color:var(--text2);margin-left:8px">運送会社</label>
-        <select id="sl-carrier" style="font-size:13px">
-          <option value="fukutsu">福山通運（iSTAR）</option>
-          <option value="sagawa">佐川急便（e飛伝III）</option>
+        <select id="sl-carrier" style="font-size:13px" onchange="drawShipLabelRows()">
+          <option value="fukutsu" ${shipLabelCarrier==='fukutsu'?'selected':''}>福山通運（iSTAR）</option>
+          <option value="sagawa" ${shipLabelCarrier==='sagawa'?'selected':''}>佐川急便（e飛伝III）</option>
         </select>
         <div style="margin-left:auto"><button class="btn btn-primary btn-sm" onclick="exportShipLabelsCsv()">⬇ 送り状CSVを書き出す</button></div>
       </div>
-      ${incomplete?`<div class="alert alert-warn no-print" style="margin-bottom:10px">⚠ 住所または電話が未登録の出荷が <b>${incomplete}</b> 件あります（既定で選択解除）。納品先マスタに住所・電話を登録するか、チェックを入れれば空欄のまま書き出せます。</div>`:''}
+      <div id="sl-warn"></div>
       <div class="card"><div class="table-wrap"><table>
         <thead><tr>
           <th class="text-center"><input type="checkbox" id="sl-all" onclick="document.querySelectorAll('.sl-check').forEach(c=>c.checked=this.checked)" checked></th>
           <th>納品予定日</th><th style="text-align:left">取引先</th><th style="text-align:left">届け先</th>
-          <th style="text-align:left">住所・電話</th><th style="text-align:left">品名</th><th>数量</th><th>個口数</th>
+          <th style="text-align:left">住所・電話／ID連携</th><th style="text-align:left">品名</th><th>数量</th><th>個口数</th>
         </tr></thead>
-        <tbody>${body||'<tr><td colspan="8" class="text-muted text-center" style="padding:40px">この期間（納品予定日）の出荷がありません。</td></tr>'}</tbody>
+        <tbody id="sl-tbody"></tbody>
       </table></div></div>
     </div>`;
-  // 住所未登録の行は既定で選択解除（上の checked 属性で対応済み）。全選択チェックは状態に合わせる。
+  drawShipLabelRows();
+}
+
+// 運送会社の選択に応じて明細行・警告・全選択を描画する。
+function drawShipLabelRows() {
+  const carrier = document.getElementById('sl-carrier')?.value || shipLabelCarrier;
+  shipLabelCarrier = carrier;
+  const list = window._shipLabels || [];
+  let notReady = 0;
+  const body = list.map(r=>{
+    const st = _slReady(r, carrier);
+    let addr;
+    if (st === 'id') {
+      const id = carrier === 'fukutsu' ? r.fukutsu_id : r.sagawa_id;
+      addr = `<span style="color:#2e7d32">マスタID連携（${esc(id)}）</span>`;
+    } else if (st === 'addr') {
+      addr = `〒${esc(r.zip)} ${esc(r.address)}　☎${esc(r.phone)}`;
+    } else {
+      addr = `<span style="color:#c62828">⚠ 住所・マスタIDとも未登録</span>`; notReady++;
+    }
+    const ready = st !== 'none';
+    return `<tr>
+      <td class="text-center"><input type="checkbox" class="sl-check" data-id="${r.shipment_id}" ${ready?'checked':''}></td>
+      <td class="text-center" style="white-space:nowrap">${(r.delivery_date||'').slice(5)||'―'}</td>
+      <td style="text-align:left">${esc(r.channel_name||'')}</td>
+      <td style="text-align:left">${esc(r.ship_name||r.dest_name||'―')}</td>
+      <td style="text-align:left;font-size:12px;color:var(--text2)">${addr}</td>
+      <td style="text-align:left">${esc(r.product_name||'')}</td>
+      <td class="text-right">${fmt(r.qty)}</td>
+      <td class="text-center"><input type="number" min="1" class="sl-boxes" data-id="${r.shipment_id}" value="1" style="width:56px;text-align:center"></td>
+    </tr>`;
+  }).join('');
+  const tb = document.getElementById('sl-tbody');
+  if (tb) tb.innerHTML = body || '<tr><td colspan="8" class="text-muted text-center" style="padding:40px">この期間（納品予定日）の出荷がありません。</td></tr>';
+  const warn = document.getElementById('sl-warn');
+  if (warn) warn.innerHTML = notReady
+    ? `<div class="alert alert-warn no-print" style="margin-bottom:10px">⚠ この運送会社で住所もマスタIDも未登録の出荷が <b>${notReady}</b> 件あります（既定で選択解除）。納品先マスタに住所またはマスタIDを登録してください。</div>`
+    : '';
   const all = document.getElementById('sl-all');
-  if (all) all.checked = window._shipLabels.length>0 && window._shipLabels.every(r=>r.complete);
+  if (all) all.checked = list.length>0 && list.every(r=>_slReady(r, carrier)!=='none');
 }
 
 async function exportShipLabelsCsv() {
@@ -5067,32 +5096,42 @@ async function loadDeliveryDests() {
   const dests = await fetch(`${API}/delivery-destinations?channel_id=${ch}&include_inactive=1`).then(r=>r.json()).catch(()=>[]);
   const rows = dests.map(d=>`
     <tr>
-      <td><input type="text" value="${esc(d.name)}"    id="dd-n${d.id}" style="width:140px"></td>
-      <td><input type="text" value="${esc(d.zip||'')}"   id="dd-z${d.id}" style="width:80px"></td>
-      <td><input type="text" value="${esc(d.address||'')}" id="dd-a${d.id}" style="width:220px"></td>
-      <td><input type="text" value="${esc(d.phone||'')}" id="dd-p${d.id}" style="width:110px"></td>
-      <td><input type="number" value="${d.sort_order||0}" id="dd-o${d.id}" style="width:54px;text-align:center"></td>
-      <td>
+      <td><input type="text" value="${esc(d.name)}"    id="dd-n${d.id}" style="width:130px"></td>
+      <td><input type="text" value="${esc(d.place_name||'')}" id="dd-pl${d.id}" style="width:130px" placeholder="宛先名(任意)"></td>
+      <td><input type="text" value="${esc(d.zip||'')}"   id="dd-z${d.id}" style="width:78px"></td>
+      <td><input type="text" value="${esc(d.address||'')}" id="dd-a${d.id}" style="width:190px"></td>
+      <td><input type="text" value="${esc(d.phone||'')}" id="dd-p${d.id}" style="width:100px"></td>
+      <td><input type="text" value="${esc(d.fukutsu_id||'')}" id="dd-f${d.id}" style="width:90px" placeholder="福山ID"></td>
+      <td><input type="text" value="${esc(d.sagawa_id||'')}" id="dd-s${d.id}" style="width:90px" placeholder="佐川ID"></td>
+      <td><input type="number" value="${d.sort_order||0}" id="dd-o${d.id}" style="width:50px;text-align:center"></td>
+      <td style="white-space:nowrap">
         <button class="btn btn-primary btn-sm" onclick="updateDeliveryDest(${d.id})">更新</button>
         <button class="btn btn-secondary btn-sm" style="margin-left:4px;color:var(--danger)" onclick="deleteDeliveryDest(${d.id})">削除</button>
       </td>
     </tr>`).join('');
   body.innerHTML = `
+    <div class="alert alert-warn no-print" style="margin-bottom:12px;font-size:12px">
+      送り状CSVでは、<b>福山ID・佐川IDが登録されていれば各社のマスタID連携を優先</b>し（住所は相手システムが補完）、未登録なら住所べた書きで出力します。
+      <b>納品場所名</b>はCSVの宛先名に使われます（未入力時は納品先名を使用）。
+    </div>
     <div class="card mb-16">
       <div class="card-header"><span class="card-title">納品先一覧</span><span class="text-muted" style="font-size:12px">${dests.length}件</span></div>
       <div class="table-wrap"><table>
-        <thead><tr><th style="text-align:left;min-width:140px">納品先名</th><th>郵便番号</th><th style="text-align:left">住所</th><th>電話番号</th><th>順</th><th></th></tr></thead>
-        <tbody>${rows||'<tr><td colspan="6" class="text-muted text-center" style="padding:16px">登録なし</td></tr>'}</tbody>
+        <thead><tr><th style="text-align:left;min-width:120px">納品先名</th><th style="text-align:left">納品場所名</th><th>郵便番号</th><th style="text-align:left">住所</th><th>電話番号</th><th>福山ID</th><th>佐川ID</th><th>順</th><th></th></tr></thead>
+        <tbody>${rows||'<tr><td colspan="9" class="text-muted text-center" style="padding:16px">登録なし</td></tr>'}</tbody>
       </table></div>
     </div>
     <div class="card">
       <div class="card-header"><span class="card-title">納品先を追加</span></div>
       <div class="card-body">
-        <div class="form-grid" style="grid-template-columns:repeat(4,1fr) auto;gap:10px;align-items:end">
+        <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end">
           <div class="form-group"><label>納品先名 <span style="color:var(--danger)">*</span></label><input type="text" id="dd-new-n"></div>
+          <div class="form-group"><label>納品場所名（宛先名）</label><input type="text" id="dd-new-pl" placeholder="CSVの宛先名"></div>
           <div class="form-group"><label>郵便番号</label><input type="text" id="dd-new-z" placeholder="123-4567"></div>
           <div class="form-group"><label>住所</label><input type="text" id="dd-new-a"></div>
           <div class="form-group"><label>電話番号</label><input type="text" id="dd-new-p"></div>
+          <div class="form-group"><label>福山通運マスタID</label><input type="text" id="dd-new-f" placeholder="荷受人コード"></div>
+          <div class="form-group"><label>佐川急便マスタID</label><input type="text" id="dd-new-s" placeholder="お届け先コード"></div>
           <button class="btn btn-primary" onclick="addDeliveryDest()">＋ 追加</button>
         </div>
       </div>
@@ -5107,7 +5146,10 @@ async function addDeliveryDest() {
     body: JSON.stringify({channel_id:+ch, name,
       zip:document.getElementById('dd-new-z').value.trim(),
       address:document.getElementById('dd-new-a').value.trim(),
-      phone:document.getElementById('dd-new-p').value.trim()})}).then(r=>r.json()).catch(()=>null);
+      phone:document.getElementById('dd-new-p').value.trim(),
+      place_name:document.getElementById('dd-new-pl').value.trim(),
+      fukutsu_id:document.getElementById('dd-new-f').value.trim(),
+      sagawa_id:document.getElementById('dd-new-s').value.trim()})}).then(r=>r.json()).catch(()=>null);
   if (r?.ok) { showToast('追加しました'); loadDeliveryDests(); } else showToast(r?.error||'追加失敗', true);
 }
 
@@ -5118,6 +5160,9 @@ async function updateDeliveryDest(id) {
     body: JSON.stringify({name, zip:document.getElementById('dd-z'+id).value.trim(),
       address:document.getElementById('dd-a'+id).value.trim(),
       phone:document.getElementById('dd-p'+id).value.trim(),
+      place_name:document.getElementById('dd-pl'+id).value.trim(),
+      fukutsu_id:document.getElementById('dd-f'+id).value.trim(),
+      sagawa_id:document.getElementById('dd-s'+id).value.trim(),
       sort_order:parseInt(document.getElementById('dd-o'+id).value)||0, active:1})}).then(r=>r.json()).catch(()=>null);
   if (r?.ok) showToast('更新しました'); else showToast('更新失敗', true);
 }

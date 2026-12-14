@@ -417,6 +417,13 @@ CREATE INDEX IF NOT EXISTS hq_delivery_dest_ch_idx ON hq_delivery_destinations (
 -- 納品先の郵便番号・電話番号（再実行安全）
 ALTER TABLE hq_delivery_destinations ADD COLUMN IF NOT EXISTS zip   TEXT DEFAULT '';
 ALTER TABLE hq_delivery_destinations ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT '';
+-- 送り状CSV連携用（再実行安全）。
+--   fukutsu_id : 福山通運の荷受人マスタID（荷受人コード）
+--   sagawa_id  : 佐川急便のお届け先マスタID（お届け先コード）
+--   place_name : 納品場所名（CSV出力時の宛先名。未設定時は name を使用）
+ALTER TABLE hq_delivery_destinations ADD COLUMN IF NOT EXISTS fukutsu_id TEXT DEFAULT '';
+ALTER TABLE hq_delivery_destinations ADD COLUMN IF NOT EXISTS sagawa_id  TEXT DEFAULT '';
+ALTER TABLE hq_delivery_destinations ADD COLUMN IF NOT EXISTS place_name TEXT DEFAULT '';
 
 -- 出荷登録に「納品予定日」「納品先」を追加（再実行安全）。
 --   dest_id  : 納品先マスタの参照（単発入力時は NULL）
