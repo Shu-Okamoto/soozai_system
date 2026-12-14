@@ -523,6 +523,8 @@ def add_delivery_destination():
     sb.table('hq_delivery_destinations').insert({
         'department_id':did,'channel_id':d['channel_id'],'name':d['name'].strip(),
         'address':d.get('address','') or '','zip':d.get('zip','') or '','phone':d.get('phone','') or '',
+        'fukutsu_id':d.get('fukutsu_id','') or '','sagawa_id':d.get('sagawa_id','') or '',
+        'place_name':d.get('place_name','') or '',
         'sort_order':d.get('sort_order',0) or 0,'active':1
     }).execute()
     return jsonify({'ok': True})
@@ -530,7 +532,8 @@ def add_delivery_destination():
 @app.route('/api/delivery-destinations/<int:ddid>', methods=['PUT'])
 def update_delivery_destination(ddid):
     d = request.json or {}; did = dept_id()
-    upd = {f: d[f] for f in ('name','address','zip','phone','sort_order','active','channel_id') if f in d}
+    upd = {f: d[f] for f in ('name','address','zip','phone','sort_order','active','channel_id',
+                             'fukutsu_id','sagawa_id','place_name') if f in d}
     if upd:
         sb.table('hq_delivery_destinations').update(upd).eq('id',ddid).eq('department_id',did).execute()
     return jsonify({'ok': True})
@@ -1088,14 +1091,19 @@ def _resolve_label_rows(did, start, end, status=None, ids=None):
     ships = q.order('delivery_date').order('id').execute().data or []
     prods = {p['id']: p['name'] for p in sb.table('hq_products').select('id,name').eq('department_id', did).execute().data}
     chans = {c['id']: c for c in sb.table('hq_channels').select('id,name,zip,address,phone').eq('department_id', did).execute().data}
-    dests = {d['id']: d for d in sb.table('hq_delivery_destinations').select('id,name,zip,address,phone').eq('department_id', did).execute().data}
+    dests = {d['id']: d for d in sb.table('hq_delivery_destinations')
+             .select('*').eq('department_id', did).execute().data}
     rows = []
     for s in ships:
         did_ = s.get('dest_id')
+        fukutsu_id = sagawa_id = place = ''
         if did_ and did_ in dests:
             dd = dests[did_]
             name = dd.get('name') or s.get('dest_name') or ''
             zip_, addr, tel = dd.get('zip',''), dd.get('address',''), dd.get('phone','')
+            fukutsu_id = (dd.get('fukutsu_id') or '').strip()
+            sagawa_id = (dd.get('sagawa_id') or '').strip()
+            place = (dd.get('place_name') or '').strip()
             src = 'dest'
         elif not (s.get('dest_name') or '').strip():
             ci = chans.get(s['channel_id'], {})
@@ -1108,13 +1116,18 @@ def _resolve_label_rows(did, start, end, status=None, ids=None):
             src = 'adhoc'
         is_freight = s.get('item_type') == 'freight'
         pname = (s.get('item_name') or '送料') if is_freight else prods.get(s.get('product_id'), '')
+        # ID連携可否：対応するマスタIDが登録されていれば True（CSVで住所べた書きの代わりにID連携を優先）
+        has_id = bool(fukutsu_id or sagawa_id)
         rows.append({
             'shipment_id': s['id'], 'order_date': s.get('order_date',''),
             'delivery_date': s.get('delivery_date',''), 'status': s.get('status',''),
             'channel_id': s['channel_id'], 'channel_name': chans.get(s['channel_id'],{}).get('name',''),
-            'dest_name': name, 'zip': zip_ or '', 'address': addr or '', 'phone': tel or '',
+            'dest_name': name, 'place_name': place, 'ship_name': place or name,
+            'zip': zip_ or '', 'address': addr or '', 'phone': tel or '',
+            'fukutsu_id': fukutsu_id, 'sagawa_id': sagawa_id,
             'addr_source': src, 'product_name': pname, 'qty': s.get('qty',0) or 0,
-            'complete': bool(name and zip_ and addr and tel),
+            # ID連携できる行は住所未登録でも出力可とみなす（相手システムがマスタから補完）
+            'complete': bool(name and zip_ and addr and tel) or has_id,
         })
     return rows
 
@@ -1127,26 +1140,40 @@ def get_shipping_labels():
     return jsonify(_resolve_label_rows(did, start, end, request.args.get('status')))
 
 def _csv_fukutsu(rows, iss, boxes):
-    """福山通運 iSTAR 取込CSV（住所べた書き・ヘッダ有）【暫定レイアウト】。"""
+    """福山通運 iSTAR 取込CSV（ヘッダ有）【暫定レイアウト】。
+    荷受人マスタID(fukutsu_id)があればID連携を優先（住所は相手マスタ補完のため空欄）、
+    無ければ住所べた書き。宛先名は納品場所名(ship_name)を使用。"""
     shipper = (iss or {}).get('fukutsu_shipper_code', '')
-    header = ['荷送人コード','お届け先電話番号','お届け先郵便番号','お届け先住所',
+    header = ['荷送人コード','荷受人コード','お届け先電話番号','お届け先郵便番号','お届け先住所',
               'お届け先住所(続き)','お届け先名称','個数','品名','出荷予定日','代引金額','便種','備考']
     out = [header]
     for r in rows:
-        out.append([shipper, r['phone'], r['zip'], r['address'], '', r['dest_name'],
+        code = r.get('fukutsu_id') or ''
+        if code:   # ID連携：住所べた書きは省略（相手システムがマスタから補完）
+            tel, zip_, addr = '', '', ''
+        else:
+            tel, zip_, addr = r['phone'], r['zip'], r['address']
+        out.append([shipper, code, tel, zip_, addr, '', r.get('ship_name') or r['dest_name'],
                     boxes.get(r['shipment_id'], 1), r['product_name'],
                     _ymd_slash(r['delivery_date']), '', '', ''])
     return out
 
 def _csv_sagawa(rows, iss, boxes):
-    """佐川急便 e飛伝III 取込CSV（住所べた書き・ヘッダ有）【暫定レイアウト】。"""
+    """佐川急便 e飛伝III 取込CSV（ヘッダ有）【暫定レイアウト】。
+    お届け先マスタID(sagawa_id)があればID連携を優先（住所は空欄）、無ければ住所べた書き。
+    宛先名は納品場所名(ship_name)を使用。"""
     header = ['お届け先コード','お届け先電話番号','お届け先郵便番号','お届け先住所1','お届け先住所2',
               'お届け先名称1','ご依頼主電話番号','ご依頼主郵便番号','ご依頼主住所1','ご依頼主名称1',
               '出荷個数','品名1','出荷予定日','代引金額','クール区分','備考']
     si = (iss or {})
     out = [header]
     for r in rows:
-        out.append(['', r['phone'], r['zip'], r['address'], '', r['dest_name'],
+        code = r.get('sagawa_id') or ''
+        if code:   # ID連携：住所べた書きは省略
+            tel, zip_, addr = '', '', ''
+        else:
+            tel, zip_, addr = r['phone'], r['zip'], r['address']
+        out.append([code, tel, zip_, addr, '', r.get('ship_name') or r['dest_name'],
                     si.get('phone',''), si.get('zip',''), si.get('address',''), si.get('name',''),
                     boxes.get(r['shipment_id'], 1), r['product_name'],
                     _ymd_slash(r['delivery_date']), '', '', ''])
