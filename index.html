@@ -127,6 +127,11 @@
     .invoice-sheet:last-child{page-break-after:auto}
     .invoice-table{font-size:11px}
     .invoice-table th,.invoice-table td{padding:2px 6px}
+    /* 出荷実績入力：入力枠を消して数値だけを印刷。右の付帯パネルは no-print で非表示 */
+    #actual-layout{display:block!important}
+    #actual-table input{border:none!important;background:transparent!important;-webkit-appearance:none;appearance:none;width:auto!important;min-width:32px;font-size:13px!important;text-align:center;padding:0!important;color:#000}
+    #actual-table input::-webkit-inner-spin-button,#actual-table input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+    #actual-table th,#actual-table td{font-size:13px!important}
   }
   .print-header{display:none;text-align:center;margin-bottom:8px}
   .print-header h2{font-size:16px;font-weight:bold}
@@ -1441,15 +1446,18 @@ async function renderActualPage() {
        </div>`
     : '';
 
+  const actDow = ['日','月','火','水','木','金','土'][new Date(date).getDay()];
   document.getElementById('content').innerHTML = `
     ${finalizedBanner}
+    <div class="print-header"><h2>惣菜部 出荷実績</h2><p>${date}（${actDow}）　みかわ 惣菜部</p></div>
     <div class="no-print btn-group mb-16">
       <button class="btn btn-primary" onclick="saveActuals('${date}')" ${isFinalized?'disabled title="確定済みのため変更不可"':''}>💾 実績・シフトを保存</button>
       <button class="btn btn-warn"    onclick="generateReport('${date}')" ${isFinalized?'disabled title="確定済みのため再生成不可"':''}>📊 日報を生成する</button>
+      <button class="btn btn-secondary" onclick="window.print()">🖨 出荷実績を印刷</button>
       ${calcChipsScreen()}
       <span class="text-muted" style="font-size:12px;align-self:center">${date}</span>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 260px;gap:16px;align-items:start">
+    <div id="actual-layout" style="display:grid;grid-template-columns:1fr 260px;gap:16px;align-items:start">
       <div class="card">
         <div class="card-header">
           <span class="card-title">出荷実績入力　${date}</span>
@@ -1472,7 +1480,7 @@ async function renderActualPage() {
           </table>
         </div>
       </div>
-      <div>
+      <div class="no-print">
         <div class="card">
           <div class="card-header"><span class="card-title">シフト</span></div>
           <div class="card-body">
