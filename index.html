@@ -5115,7 +5115,7 @@ async function loadDeliveryDests() {
   }).join('');
   body.innerHTML = `
     <div class="alert alert-warn no-print" style="margin-bottom:12px;font-size:12px">
-      送り状CSVでは、<b>福山ID・佐川IDが登録されていれば各社のマスタID連携を優先</b>し（住所は相手システムが補完）、未登録なら住所べた書きで出力します。
+      送り状CSVでは、<b>福山（ライブラリ登録番号）・佐川（お届け先コード）が登録されていれば各社のID連携を優先</b>し（住所は相手システムが補完）、未登録なら住所べた書きで出力します。
       <b>納品場所名</b>はCSVの宛先名に使われます（未入力時は納品先名を使用）。
     </div>
     <div class="card mb-16">
@@ -5158,7 +5158,7 @@ function openDeliveryDestDialog(id) {
       ${fld('電話番号','dd-f-phone',v('phone'))}
       <hr style="border:none;border-top:1px solid var(--border);margin:2px 0">
       <div style="font-size:12px;color:var(--text2)">送り状CSVのマスタID連携（登録があれば住所より優先）</div>
-      ${fld('福山通運マスタID（荷受人コード）','dd-f-fukutsu',v('fukutsu_id'))}
+      ${fld('福山通運 ライブラリ登録番号','dd-f-fukutsu',v('fukutsu_id'),'お届け先ライブラリの登録番号')}
       ${fld('佐川急便マスタID（お届け先コード）','dd-f-sagawa',v('sagawa_id'))}
       <div style="display:flex;gap:18px;align-items:flex-end">
         <div style="width:120px">${fld('表示順','dd-f-sort', d?(d.sort_order||0):0,'0','number')}</div>
