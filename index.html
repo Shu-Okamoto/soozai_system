@@ -5092,79 +5092,115 @@ async function renderDeliveryDestPage() {
 async function loadDeliveryDests() {
   const ch = document.getElementById('dd-ch').value;
   const body = document.getElementById('dd-body');
-  if (!ch) { body.innerHTML = ''; return; }
+  if (!ch) { body.innerHTML = ''; window._ddList = []; return; }
   const dests = await fetch(`${API}/delivery-destinations?channel_id=${ch}&include_inactive=1`).then(r=>r.json()).catch(()=>[]);
-  const rows = dests.map(d=>`
-    <tr>
-      <td><input type="text" value="${esc(d.name)}"    id="dd-n${d.id}" style="width:130px"></td>
-      <td><input type="text" value="${esc(d.place_name||'')}" id="dd-pl${d.id}" style="width:130px" placeholder="宛先名(任意)"></td>
-      <td><input type="text" value="${esc(d.zip||'')}"   id="dd-z${d.id}" style="width:78px"></td>
-      <td><input type="text" value="${esc(d.address||'')}" id="dd-a${d.id}" style="width:190px"></td>
-      <td><input type="text" value="${esc(d.phone||'')}" id="dd-p${d.id}" style="width:100px"></td>
-      <td><input type="text" value="${esc(d.fukutsu_id||'')}" id="dd-f${d.id}" style="width:90px" placeholder="福山ID"></td>
-      <td><input type="text" value="${esc(d.sagawa_id||'')}" id="dd-s${d.id}" style="width:90px" placeholder="佐川ID"></td>
-      <td><input type="number" value="${d.sort_order||0}" id="dd-o${d.id}" style="width:50px;text-align:center"></td>
-      <td style="white-space:nowrap">
-        <button class="btn btn-primary btn-sm" onclick="updateDeliveryDest(${d.id})">更新</button>
+  window._ddList = Array.isArray(dests) ? dests : [];
+  const badge = (t)=>`<span style="display:inline-block;background:rgba(0,0,0,.06);border-radius:4px;padding:1px 6px;font-size:11px;margin-left:4px">${t}</span>`;
+  const rows = window._ddList.map(d=>{
+    const addr = (d.zip||d.address) ? `〒${esc(d.zip||'')} ${esc(d.address||'')}`.trim() : '';
+    const ids = [d.fukutsu_id?badge('福山:'+esc(d.fukutsu_id)):'', d.sagawa_id?badge('佐川:'+esc(d.sagawa_id)):''].join('');
+    const link = (d.fukutsu_id||d.sagawa_id) ? '<span style="color:#2e7d32;font-size:11px;font-weight:600">ID連携</span>'
+               : (addr ? '<span style="color:var(--text3);font-size:11px">住所</span>'
+                       : '<span style="color:#c62828;font-size:11px">未設定</span>');
+    return `<tr${d.active?'':' style="opacity:.55"'}>
+      <td style="text-align:left"><b>${esc(d.name)}</b>${d.active?'':' <span style="font-size:11px;color:var(--text3)">(無効)</span>'}</td>
+      <td style="text-align:left">${d.place_name?esc(d.place_name):'<span style="color:var(--text3)">―</span>'}</td>
+      <td style="text-align:left;font-size:12px;color:var(--text2)">${addr}${(addr&&d.phone)?'　':''}${d.phone?('☎'+esc(d.phone)):''}${ids}</td>
+      <td style="text-align:center">${link}</td>
+      <td style="white-space:nowrap;text-align:right">
+        <button class="btn btn-primary btn-sm" onclick="openDeliveryDestDialog(${d.id})">編集</button>
         <button class="btn btn-secondary btn-sm" style="margin-left:4px;color:var(--danger)" onclick="deleteDeliveryDest(${d.id})">削除</button>
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   body.innerHTML = `
     <div class="alert alert-warn no-print" style="margin-bottom:12px;font-size:12px">
       送り状CSVでは、<b>福山ID・佐川IDが登録されていれば各社のマスタID連携を優先</b>し（住所は相手システムが補完）、未登録なら住所べた書きで出力します。
       <b>納品場所名</b>はCSVの宛先名に使われます（未入力時は納品先名を使用）。
     </div>
     <div class="card mb-16">
-      <div class="card-header"><span class="card-title">納品先一覧</span><span class="text-muted" style="font-size:12px">${dests.length}件</span></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th style="text-align:left;min-width:120px">納品先名</th><th style="text-align:left">納品場所名</th><th>郵便番号</th><th style="text-align:left">住所</th><th>電話番号</th><th>福山ID</th><th>佐川ID</th><th>順</th><th></th></tr></thead>
-        <tbody>${rows||'<tr><td colspan="9" class="text-muted text-center" style="padding:16px">登録なし</td></tr>'}</tbody>
-      </table></div>
-    </div>
-    <div class="card">
-      <div class="card-header"><span class="card-title">納品先を追加</span></div>
-      <div class="card-body">
-        <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end">
-          <div class="form-group"><label>納品先名 <span style="color:var(--danger)">*</span></label><input type="text" id="dd-new-n"></div>
-          <div class="form-group"><label>納品場所名（宛先名）</label><input type="text" id="dd-new-pl" placeholder="CSVの宛先名"></div>
-          <div class="form-group"><label>郵便番号</label><input type="text" id="dd-new-z" placeholder="123-4567"></div>
-          <div class="form-group"><label>住所</label><input type="text" id="dd-new-a"></div>
-          <div class="form-group"><label>電話番号</label><input type="text" id="dd-new-p"></div>
-          <div class="form-group"><label>福山通運マスタID</label><input type="text" id="dd-new-f" placeholder="荷受人コード"></div>
-          <div class="form-group"><label>佐川急便マスタID</label><input type="text" id="dd-new-s" placeholder="お届け先コード"></div>
-          <button class="btn btn-primary" onclick="addDeliveryDest()">＋ 追加</button>
-        </div>
+      <div class="card-header" style="display:flex;align-items:center;justify-content:space-between">
+        <span class="card-title">納品先一覧 <span class="text-muted" style="font-size:12px;font-weight:400">${window._ddList.length}件</span></span>
+        <button class="btn btn-primary btn-sm" onclick="openDeliveryDestDialog(null)">＋ 新規追加</button>
       </div>
+      <div class="table-wrap"><table>
+        <thead><tr>
+          <th style="text-align:left;min-width:140px">納品先名</th>
+          <th style="text-align:left;min-width:120px">納品場所名(宛先)</th>
+          <th style="text-align:left">住所・電話／マスタID</th>
+          <th style="min-width:56px">連携</th><th style="min-width:110px"></th>
+        </tr></thead>
+        <tbody>${rows||'<tr><td colspan="5" class="text-muted text-center" style="padding:20px">登録なし。「＋ 新規追加」から登録してください。</td></tr>'}</tbody>
+      </table></div>
     </div>`;
 }
 
-async function addDeliveryDest() {
-  const ch = document.getElementById('dd-ch').value;
-  const name = document.getElementById('dd-new-n').value.trim();
-  if (!name) { showToast('納品先名を入力してください', true); return; }
-  const r = await fetch(`${API}/delivery-destinations`, {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({channel_id:+ch, name,
-      zip:document.getElementById('dd-new-z').value.trim(),
-      address:document.getElementById('dd-new-a').value.trim(),
-      phone:document.getElementById('dd-new-p').value.trim(),
-      place_name:document.getElementById('dd-new-pl').value.trim(),
-      fukutsu_id:document.getElementById('dd-new-f').value.trim(),
-      sagawa_id:document.getElementById('dd-new-s').value.trim()})}).then(r=>r.json()).catch(()=>null);
-  if (r?.ok) { showToast('追加しました'); loadDeliveryDests(); } else showToast(r?.error||'追加失敗', true);
+// 納品先の編集／新規追加ダイアログ（PC向け・全項目を縦に表示）。id=null で新規。
+function openDeliveryDestDialog(id) {
+  document.getElementById('dd-dialog')?.remove();
+  const d = (id != null) ? (window._ddList||[]).find(x=>x.id===id) : null;
+  const v = (k)=> esc((d && d[k]!=null) ? d[k] : '');
+  const fld = (label, fid, val, ph='', type='text')=>`
+    <div>
+      <label style="display:block;font-size:12px;color:var(--text3);margin-bottom:4px">${label}</label>
+      <input type="${type}" id="${fid}" value="${val}" placeholder="${ph}" style="width:100%;font-size:14px;padding:7px 9px;box-sizing:border-box">
+    </div>`;
+  const dlg = document.createElement('dialog');
+  dlg.id = 'dd-dialog';
+  dlg.style.cssText = 'border:1px solid var(--border);border-radius:10px;padding:0;width:min(460px,94vw);background:var(--surface);color:var(--text)';
+  dlg.innerHTML = `
+    <div style="padding:14px 18px;border-bottom:1px solid var(--border);font-weight:700;font-size:15px">${d?'納品先を編集':'納品先を新規追加'}</div>
+    <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;max-height:68vh;overflow:auto">
+      ${fld('納品先名 <span style="color:var(--danger)">*</span>','dd-f-name',v('name'),'例）○○商事 本店')}
+      ${fld('納品場所名（CSVの宛先名・任意）','dd-f-place',v('place_name'),'未入力時は納品先名を使用')}
+      ${fld('郵便番号','dd-f-zip',v('zip'),'123-4567')}
+      ${fld('住所','dd-f-addr',v('address'))}
+      ${fld('電話番号','dd-f-phone',v('phone'))}
+      <hr style="border:none;border-top:1px solid var(--border);margin:2px 0">
+      <div style="font-size:12px;color:var(--text2)">送り状CSVのマスタID連携（登録があれば住所より優先）</div>
+      ${fld('福山通運マスタID（荷受人コード）','dd-f-fukutsu',v('fukutsu_id'))}
+      ${fld('佐川急便マスタID（お届け先コード）','dd-f-sagawa',v('sagawa_id'))}
+      <div style="display:flex;gap:18px;align-items:flex-end">
+        <div style="width:120px">${fld('表示順','dd-f-sort', d?(d.sort_order||0):0,'0','number')}</div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;padding-bottom:8px"><input type="checkbox" id="dd-f-active" ${(!d||d.active)?'checked':''}>有効</label>
+      </div>
+    </div>
+    <div style="padding:10px 18px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn btn-secondary btn-sm" onclick="document.getElementById('dd-dialog').close()">キャンセル</button>
+      <button class="btn btn-primary btn-sm" onclick="saveDeliveryDestDialog(${d?d.id:'null'})">保存</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener('close', ()=>dlg.remove());
+  dlg.showModal();
+  document.getElementById('dd-f-name').focus();
 }
 
-async function updateDeliveryDest(id) {
-  const name = document.getElementById('dd-n'+id).value.trim();
+async function saveDeliveryDestDialog(id) {
+  const ch = document.getElementById('dd-ch').value;
+  const name = document.getElementById('dd-f-name').value.trim();
   if (!name) { showToast('納品先名を入力してください', true); return; }
-  const r = await fetch(`${API}/delivery-destinations/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({name, zip:document.getElementById('dd-z'+id).value.trim(),
-      address:document.getElementById('dd-a'+id).value.trim(),
-      phone:document.getElementById('dd-p'+id).value.trim(),
-      place_name:document.getElementById('dd-pl'+id).value.trim(),
-      fukutsu_id:document.getElementById('dd-f'+id).value.trim(),
-      sagawa_id:document.getElementById('dd-s'+id).value.trim(),
-      sort_order:parseInt(document.getElementById('dd-o'+id).value)||0, active:1})}).then(r=>r.json()).catch(()=>null);
-  if (r?.ok) showToast('更新しました'); else showToast('更新失敗', true);
+  const payload = {
+    name,
+    place_name: document.getElementById('dd-f-place').value.trim(),
+    zip:        document.getElementById('dd-f-zip').value.trim(),
+    address:    document.getElementById('dd-f-addr').value.trim(),
+    phone:      document.getElementById('dd-f-phone').value.trim(),
+    fukutsu_id: document.getElementById('dd-f-fukutsu').value.trim(),
+    sagawa_id:  document.getElementById('dd-f-sagawa').value.trim(),
+    sort_order: parseInt(document.getElementById('dd-f-sort').value)||0,
+    active:     document.getElementById('dd-f-active').checked ? 1 : 0,
+  };
+  let r;
+  if (id == null) {
+    payload.channel_id = +ch;
+    r = await fetch(`${API}/delivery-destinations`, {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)}).then(r=>r.json()).catch(()=>null);
+  } else {
+    r = await fetch(`${API}/delivery-destinations/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)}).then(r=>r.json()).catch(()=>null);
+  }
+  if (r?.ok) { showToast(id==null?'追加しました':'更新しました'); document.getElementById('dd-dialog')?.close(); loadDeliveryDests(); }
+  else showToast(r?.error||'保存に失敗しました', true);
 }
 
 async function deleteDeliveryDest(id) {
