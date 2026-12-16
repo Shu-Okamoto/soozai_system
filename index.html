@@ -4779,23 +4779,71 @@ function renderInvoiceList() {
 
 // ── 出荷ベースの売上分析（日別明細＋取引先別／商品別／納品先別）──
 // ═══ お知らせメール（新メニュー・年末/盆休み 等・漬物部）──────
-const ANNOUNCE_TEMPLATES = {
-  newmenu: { subject:'【みかわ 漬物部】新商品のご案内',
-    body:'いつもお世話になっております。みかわ 漬物部です。\n\nこのたび新商品を発売いたしましたのでご案内申し上げます。\n\n■ 商品名：\n■ 内容量：\n■ 価格（税抜）：\n■ 発売日：\n\nご注文・お問い合わせをお待ちしております。\n何卒よろしくお願い申し上げます。' },
-  yearend: { subject:'【みかわ 漬物部】年末年始 休業のお知らせ',
-    body:'いつもお世話になっております。みかわ 漬物部です。\n\n誠に勝手ながら、年末年始の休業期間を下記のとおりとさせていただきます。\n\n■ 休業期間：12月　日（　）〜 1月　日（　）\n■ 年内最終出荷：12月　日（　）\n■ 新年出荷開始：1月　日（　）\n\nご注文はお早めにお願いいたします。\nご不便をおかけいたしますが、何卒よろしくお願い申し上げます。' },
-  obon: { subject:'【みかわ 漬物部】盆休み 休業のお知らせ',
-    body:'いつもお世話になっております。みかわ 漬物部です。\n\n誠に勝手ながら、お盆期間中の休業を下記のとおりとさせていただきます。\n\n■ 休業期間：8月　日（　）〜 8月　日（　）\n■ 休業前最終出荷：8月　日（　）\n■ 出荷再開：8月　日（　）\n\nご注文はお早めにお願いいたします。\nご不便をおかけいたしますが、何卒よろしくお願い申し上げます。' },
-};
-function applyAnnounceTemplate(key) {
-  const t = ANNOUNCE_TEMPLATES[key]; if (!t) return;
-  document.getElementById('an-subject').value = t.subject;
-  document.getElementById('an-body').value = t.body;
+let announceCurrentTid = null;   // 編集中テンプレートのid（未選択はnull）
+function applyAnnounceTemplate(id) {
+  const t = (window._announceTemplates||[]).find(x=>x.id===id); if (!t) return;
+  document.getElementById('an-subject').value = t.subject || '';
+  document.getElementById('an-body').value = t.body || '';
+  announceCurrentTid = id;
+  renderAnnounceTemplateBar();
+}
+// テンプレートの操作バー（選択・上書き保存・新規保存・削除）を描画
+function renderAnnounceTemplateBar() {
+  const bar = document.getElementById('an-tpl-bar'); if (!bar) return;
+  const list = window._announceTemplates || [];
+  const cur = list.find(t=>t.id===announceCurrentTid);
+  const btns = list.map(t=>`<button class="btn btn-sm ${t.id===announceCurrentTid?'btn-primary':'btn-secondary'}" onclick="applyAnnounceTemplate('${t.id}')">${esc(t.label||'(無題)')}</button>`).join('');
+  bar.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <span style="font-size:13px;color:var(--text2)">テンプレート：</span>${btns||'<span style="font-size:12px;color:var(--text3)">なし</span>'}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      ${cur?`<span style="font-size:12px;color:var(--text2)">編集中：<b>${esc(cur.label)}</b></span>`:'<span style="font-size:12px;color:var(--text3)">テンプレート未選択</span>'}
+      <button class="btn btn-secondary btn-sm" onclick="saveAnnounceTemplate()" ${cur?'':'disabled'}>💾 上書き保存</button>
+      <button class="btn btn-secondary btn-sm" onclick="saveAnnounceTemplateNew()">＋ 新規保存</button>
+      <button class="btn btn-secondary btn-sm" style="color:var(--danger)" onclick="deleteAnnounceTemplate()" ${cur?'':'disabled'}>🗑 削除</button>
+    </div>`;
+}
+function _announceForm() {
+  return { subject: document.getElementById('an-subject').value, body: document.getElementById('an-body').value };
+}
+async function _putAnnounceTemplates(list) {
+  const r = await fetch(`${API}/announce-templates`, {method:'PUT', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({templates:list})}).then(r=>r.json()).catch(()=>null);
+  if (r?.ok) { window._announceTemplates = r.templates; return true; }
+  showToast('テンプレートの保存に失敗しました', true); return false;
+}
+async function saveAnnounceTemplate() {
+  if (!announceCurrentTid) return;
+  const f = _announceForm();
+  const list = (window._announceTemplates||[]).map(t=> t.id===announceCurrentTid ? {...t, subject:f.subject, body:f.body} : t);
+  if (await _putAnnounceTemplates(list)) { showToast('テンプレートを上書き保存しました'); renderAnnounceTemplateBar(); }
+}
+async function saveAnnounceTemplateNew() {
+  const f = _announceForm();
+  if (!f.subject.trim() && !f.body.trim()) { showToast('件名か本文を入力してください', true); return; }
+  const label = (prompt('新しいテンプレート名を入力してください', '') || '').trim();
+  if (!label) return;
+  const id = 'tpl' + Date.now();
+  const list = [...(window._announceTemplates||[]), {id, label, subject:f.subject, body:f.body}];
+  if (await _putAnnounceTemplates(list)) { announceCurrentTid = id; showToast('テンプレートを追加しました'); renderAnnounceTemplateBar(); }
+}
+async function deleteAnnounceTemplate() {
+  if (!announceCurrentTid) return;
+  const t = (window._announceTemplates||[]).find(x=>x.id===announceCurrentTid);
+  if (!confirm(`テンプレート「${t?t.label:''}」を削除しますか？`)) return;
+  const list = (window._announceTemplates||[]).filter(x=>x.id!==announceCurrentTid);
+  if (await _putAnnounceTemplates(list)) { announceCurrentTid = null; showToast('削除しました'); renderAnnounceTemplateBar(); }
 }
 async function renderAnnouncePage() {
   setLoading();
-  const recipients = await fetch(`${API}/announcement-recipients`).then(r=>r.json()).catch(()=>[]);
+  announceCurrentTid = null;
+  const [recipients, templates] = await Promise.all([
+    fetch(`${API}/announcement-recipients`).then(r=>r.json()).catch(()=>[]),
+    fetch(`${API}/announce-templates`).then(r=>r.json()).catch(()=>[]),
+  ]);
   window._announceRecipients = Array.isArray(recipients) ? recipients : [];
+  window._announceTemplates = Array.isArray(templates) ? templates : [];
   const withEmail = window._announceRecipients.filter(r=>r.email);
   const noEmail = window._announceRecipients.length - withEmail.length;
   const rows = window._announceRecipients.map(r=>`
@@ -4811,12 +4859,7 @@ async function renderAnnouncePage() {
         メールは<b>宛先ごとに1通ずつ</b>送られ、受信者が互いのアドレスを見ることはありません。
       </div>
       <div class="card mb-16"><div class="card-body">
-        <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
-          <span style="font-size:13px;color:var(--text2)">テンプレート：</span>
-          <button class="btn btn-secondary btn-sm" onclick="applyAnnounceTemplate('newmenu')">新メニュー</button>
-          <button class="btn btn-secondary btn-sm" onclick="applyAnnounceTemplate('yearend')">年末休業</button>
-          <button class="btn btn-secondary btn-sm" onclick="applyAnnounceTemplate('obon')">盆休み</button>
-        </div>
+        <div class="no-print" id="an-tpl-bar" style="margin-bottom:12px"></div>
         <div class="form-group mb-12"><label>件名</label><input type="text" id="an-subject" placeholder="【みかわ 漬物部】…" style="width:100%"></div>
         <div class="form-group"><label>本文</label><textarea id="an-body" rows="12" style="width:100%;resize:vertical;font-family:inherit;line-height:1.7"></textarea></div>
         <div style="font-size:11px;color:var(--text3);margin-top:4px">※ 発行元名・電話は末尾に自動で付きます。改行はそのまま反映されます。</div>
@@ -4838,6 +4881,7 @@ async function renderAnnouncePage() {
         <button class="btn btn-primary" onclick="sendAnnouncement()">✉️ お知らせメールを送信</button>
       </div>
     </div>`;
+  renderAnnounceTemplateBar();
 }
 async function sendAnnouncement() {
   const subject = document.getElementById('an-subject').value.trim();

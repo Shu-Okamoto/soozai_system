@@ -1036,6 +1036,48 @@ def _announcement_email_html(body, iss):
         '</div>'
     )
 
+# お知らせメールのテンプレート（部署 config に保存。未保存時は既定を返す）
+_DEFAULT_ANNOUNCE_TEMPLATES = [
+    {'id': 'newmenu', 'label': '新メニュー',
+     'subject': '【みかわ 漬物部】新商品のご案内',
+     'body': 'いつもお世話になっております。みかわ 漬物部です。\n\nこのたび新商品を発売いたしましたのでご案内申し上げます。\n\n■ 商品名：\n■ 内容量：\n■ 価格（税抜）：\n■ 発売日：\n\nご注文・お問い合わせをお待ちしております。\n何卒よろしくお願い申し上げます。'},
+    {'id': 'yearend', 'label': '年末休業',
+     'subject': '【みかわ 漬物部】年末年始 休業のお知らせ',
+     'body': 'いつもお世話になっております。みかわ 漬物部です。\n\n誠に勝手ながら、年末年始の休業期間を下記のとおりとさせていただきます。\n\n■ 休業期間：12月　日（　）〜 1月　日（　）\n■ 年内最終出荷：12月　日（　）\n■ 新年出荷開始：1月　日（　）\n\nご注文はお早めにお願いいたします。\nご不便をおかけいたしますが、何卒よろしくお願い申し上げます。'},
+    {'id': 'obon', 'label': '盆休み',
+     'subject': '【みかわ 漬物部】盆休み 休業のお知らせ',
+     'body': 'いつもお世話になっております。みかわ 漬物部です。\n\n誠に勝手ながら、お盆期間中の休業を下記のとおりとさせていただきます。\n\n■ 休業期間：8月　日（　）〜 8月　日（　）\n■ 休業前最終出荷：8月　日（　）\n■ 出荷再開：8月　日（　）\n\nご注文はお早めにお願いいたします。\nご不便をおかけいたしますが、何卒よろしくお願い申し上げます。'},
+]
+
+@app.route('/api/announce-templates', methods=['GET'])
+def get_announce_templates():
+    cfg = (get_dept().get('config') or {})
+    tmpls = cfg.get('announce_templates')
+    return jsonify(tmpls if isinstance(tmpls, list) and tmpls else _DEFAULT_ANNOUNCE_TEMPLATES)
+
+@app.route('/api/announce-templates', methods=['PUT'])
+def put_announce_templates():
+    did = dept_id()
+    d = request.json or {}
+    tmpls = d.get('templates')
+    if not isinstance(tmpls, list):
+        return jsonify({'ok': False, 'error': 'templates(list) が必要です'}), 400
+    clean = []
+    for i, t in enumerate(tmpls[:50]):
+        if not isinstance(t, dict):
+            continue
+        clean.append({
+            'id': (str(t.get('id') or '').strip() or f'tpl{i}')[:40],
+            'label': str(t.get('label') or '').strip()[:40],
+            'subject': str(t.get('subject') or '')[:300],
+            'body': str(t.get('body') or '')[:8000],
+        })
+    dep = get_dept(); cfg = dep.get('config') or {}
+    cfg['announce_templates'] = clean
+    sb.table('hq_departments').update({'config': cfg}).eq('id', did).execute()
+    _refresh_departments()
+    return jsonify({'ok': True, 'templates': clean})
+
 @app.route('/api/announcement-recipients', methods=['GET'])
 def announcement_recipients():
     """お知らせメールの宛先候補（取引先マスタ・有効のみ）。メール有無を付けて返す。"""
