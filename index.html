@@ -165,6 +165,7 @@
       <button class="nav-item" onclick="showPage('specs')"      id="nav-specs">📄 商品規格書</button>
       <button class="nav-item admin-only" onclick="showPage('invoice')" id="nav-invoice">🧾 請求書</button>
       <button class="nav-item admin-only" onclick="showPage('shiplabels')" id="nav-shiplabels">🏷 送り状CSV</button>
+      <button class="nav-item admin-only" onclick="showPage('announce')" id="nav-announce">📣 お知らせメール</button>
     </div>
     <div class="nav-group admin-only">
       <div class="nav-label">管理者業務</div>
@@ -704,11 +705,11 @@ function showPage(page) {
   }
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.remove('active'));
   document.getElementById('nav-'+page)?.classList.add('active');
-  const titles = {plan:'出荷指示書',actual:'出荷実績入力',nextplan:'明日の予定',report:'売上日報',menu:'週間献立表',order:'発注',checklist:'チェックリスト',monthly:'月次サマリ',yearly:'年次サマリ',master:'商品マスタ',categories:'カテゴリマスタ',channels:(deptFeatures().production?'請求先マスタ':'出荷先マスタ'),orderproducts:'発注商品マスタ',suppliers:'業者マスタ',pricelist:'単価表マスタ',deliverydests:'納品先マスタ',issuer:'自社情報マスタ',members:'メンバーマスタ',production:'製造日報',inventory:'在庫',shipments:'出荷登録',specs:'商品規格書',invoice:'請求書',shipplan:'出荷分析',shipanalysis:'売上分析',adminplan:'出荷計画',adminmenu:'献立作成',adminshifts:'シフト作成',import:'売上実績取込'};
+  const titles = {plan:'出荷指示書',actual:'出荷実績入力',nextplan:'明日の予定',report:'売上日報',menu:'週間献立表',order:'発注',checklist:'チェックリスト',monthly:'月次サマリ',yearly:'年次サマリ',master:'商品マスタ',categories:'カテゴリマスタ',channels:(deptFeatures().production?'請求先マスタ':'出荷先マスタ'),orderproducts:'発注商品マスタ',suppliers:'業者マスタ',pricelist:'単価表マスタ',deliverydests:'納品先マスタ',issuer:'自社情報マスタ',members:'メンバーマスタ',production:'製造日報',inventory:'在庫',shipments:'出荷登録',specs:'商品規格書',invoice:'請求書',shiplabels:'送り状CSV',announce:'お知らせメール',shipplan:'出荷分析',shipanalysis:'売上分析',adminplan:'出荷計画',adminmenu:'献立作成',adminshifts:'シフト作成',import:'売上実績取込'};
   document.getElementById('page-title').textContent = titles[page]||'';
   ({plan:renderPlanPage,actual:renderActualPage,nextplan:renderNextPlanPage,report:renderReportPage,
     menu:renderMenuPage,order:renderOrderPage,checklist:renderChecklistPage,monthly:renderMonthlyPage,yearly:renderYearlyPage,master:renderMasterPage,categories:renderCategoriesPage,channels:renderChannelsPage,orderproducts:renderOrderProductsPage,suppliers:renderSuppliersPage,pricelist:renderPriceListPage,deliverydests:renderDeliveryDestPage,issuer:renderIssuerPage,members:renderMembersPage,
-    production:renderProductionPage,inventory:renderInventoryPage,shipments:renderShipmentsPage,specs:renderSpecsPage,invoice:renderInvoicePage,shiplabels:renderShipLabelsPage,shipplan:renderShipPlanAnalysisPage,shipanalysis:renderShipAnalysisPage,
+    production:renderProductionPage,inventory:renderInventoryPage,shipments:renderShipmentsPage,specs:renderSpecsPage,invoice:renderInvoicePage,shiplabels:renderShipLabelsPage,announce:renderAnnouncePage,shipplan:renderShipPlanAnalysisPage,shipanalysis:renderShipAnalysisPage,
     adminplan:renderAdminPlanPage,adminmenu:renderAdminMenuPage,adminshifts:renderAdminShiftsPage,import:renderImportPage})[page]?.();
 }
 
@@ -4777,6 +4778,81 @@ function renderInvoiceList() {
 }
 
 // ── 出荷ベースの売上分析（日別明細＋取引先別／商品別／納品先別）──
+// ═══ お知らせメール（新メニュー・年末/盆休み 等・漬物部）──────
+const ANNOUNCE_TEMPLATES = {
+  newmenu: { subject:'【みかわ 漬物部】新商品のご案内',
+    body:'いつもお世話になっております。みかわ 漬物部です。\n\nこのたび新商品を発売いたしましたのでご案内申し上げます。\n\n■ 商品名：\n■ 内容量：\n■ 価格（税抜）：\n■ 発売日：\n\nご注文・お問い合わせをお待ちしております。\n何卒よろしくお願い申し上げます。' },
+  yearend: { subject:'【みかわ 漬物部】年末年始 休業のお知らせ',
+    body:'いつもお世話になっております。みかわ 漬物部です。\n\n誠に勝手ながら、年末年始の休業期間を下記のとおりとさせていただきます。\n\n■ 休業期間：12月　日（　）〜 1月　日（　）\n■ 年内最終出荷：12月　日（　）\n■ 新年出荷開始：1月　日（　）\n\nご注文はお早めにお願いいたします。\nご不便をおかけいたしますが、何卒よろしくお願い申し上げます。' },
+  obon: { subject:'【みかわ 漬物部】盆休み 休業のお知らせ',
+    body:'いつもお世話になっております。みかわ 漬物部です。\n\n誠に勝手ながら、お盆期間中の休業を下記のとおりとさせていただきます。\n\n■ 休業期間：8月　日（　）〜 8月　日（　）\n■ 休業前最終出荷：8月　日（　）\n■ 出荷再開：8月　日（　）\n\nご注文はお早めにお願いいたします。\nご不便をおかけいたしますが、何卒よろしくお願い申し上げます。' },
+};
+function applyAnnounceTemplate(key) {
+  const t = ANNOUNCE_TEMPLATES[key]; if (!t) return;
+  document.getElementById('an-subject').value = t.subject;
+  document.getElementById('an-body').value = t.body;
+}
+async function renderAnnouncePage() {
+  setLoading();
+  const recipients = await fetch(`${API}/announcement-recipients`).then(r=>r.json()).catch(()=>[]);
+  window._announceRecipients = Array.isArray(recipients) ? recipients : [];
+  const withEmail = window._announceRecipients.filter(r=>r.email);
+  const noEmail = window._announceRecipients.length - withEmail.length;
+  const rows = window._announceRecipients.map(r=>`
+    <label style="display:flex;align-items:center;gap:8px;padding:4px 2px;${r.email?'':'opacity:.55'}">
+      <input type="checkbox" class="an-rcpt" data-id="${r.channel_id}" ${r.email?'checked':'disabled'}>
+      <span style="min-width:180px">${esc(r.name)}</span>
+      <span style="font-size:12px;color:var(--text2)">${r.email?esc(r.email):'<span style="color:#c62828">メール未登録</span>'}</span>
+    </label>`).join('');
+  document.getElementById('content').innerHTML = `
+    <div style="max-width:760px;margin:0 auto">
+      <div class="alert alert-warn no-print" style="margin-bottom:12px">
+        取引先へ、新メニュー・年末/盆休みなどのお知らせメールを送信します（請求書メールと同じResend設定を使用）。<br>
+        メールは<b>宛先ごとに1通ずつ</b>送られ、受信者が互いのアドレスを見ることはありません。
+      </div>
+      <div class="card mb-16"><div class="card-body">
+        <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
+          <span style="font-size:13px;color:var(--text2)">テンプレート：</span>
+          <button class="btn btn-secondary btn-sm" onclick="applyAnnounceTemplate('newmenu')">新メニュー</button>
+          <button class="btn btn-secondary btn-sm" onclick="applyAnnounceTemplate('yearend')">年末休業</button>
+          <button class="btn btn-secondary btn-sm" onclick="applyAnnounceTemplate('obon')">盆休み</button>
+        </div>
+        <div class="form-group mb-12"><label>件名</label><input type="text" id="an-subject" placeholder="【みかわ 漬物部】…" style="width:100%"></div>
+        <div class="form-group"><label>本文</label><textarea id="an-body" rows="12" style="width:100%;resize:vertical;font-family:inherit;line-height:1.7"></textarea></div>
+        <div style="font-size:11px;color:var(--text3);margin-top:4px">※ 発行元名・電話は末尾に自動で付きます。改行はそのまま反映されます。</div>
+      </div></div>
+      <div class="card">
+        <div class="card-header" style="display:flex;align-items:center;justify-content:space-between">
+          <span class="card-title">宛先（取引先） <span class="text-muted" style="font-size:12px;font-weight:400">メール登録 ${withEmail.length}件</span></span>
+          <div class="no-print" style="display:flex;gap:6px">
+            <button class="btn btn-secondary btn-sm" onclick="document.querySelectorAll('.an-rcpt:not(:disabled)').forEach(c=>c.checked=true)">全選択</button>
+            <button class="btn btn-secondary btn-sm" onclick="document.querySelectorAll('.an-rcpt').forEach(c=>c.checked=false)">全解除</button>
+          </div>
+        </div>
+        <div class="card-body">
+          ${noEmail?`<div class="alert alert-warn" style="font-size:12px;margin-bottom:8px">⚠ メール未登録の取引先が ${noEmail} 件あります（送信対象外）。取引先マスタにメールアドレスを登録してください。</div>`:''}
+          ${rows||'<div class="text-muted text-center" style="padding:16px">取引先がありません</div>'}
+        </div>
+      </div>
+      <div class="no-print" style="display:flex;justify-content:flex-end;margin-top:14px">
+        <button class="btn btn-primary" onclick="sendAnnouncement()">✉️ お知らせメールを送信</button>
+      </div>
+    </div>`;
+}
+async function sendAnnouncement() {
+  const subject = document.getElementById('an-subject').value.trim();
+  const body = document.getElementById('an-body').value.trim();
+  if (!subject) { showToast('件名を入力してください', true); return; }
+  if (!body) { showToast('本文を入力してください', true); return; }
+  const ids = [...document.querySelectorAll('.an-rcpt:checked')].map(c=>+c.dataset.id);
+  if (!ids.length) { showToast('宛先を選択してください', true); return; }
+  if (!confirm(`${ids.length} 件の取引先へお知らせメールを送信します。よろしいですか？`)) return;
+  showToast('送信中...');
+  const res = await fetch(`${API}/announcements/send`, {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({subject, body, channel_ids:ids})}).then(r=>r.json()).catch(()=>null);
+  _invoiceSendSummary(res);
+}
+
 // ═══ 送り状CSV（福山通運 iSTAR / 佐川急便 e飛伝）──────
 let shipLabelStart = '';
 let shipLabelEnd = '';
