@@ -953,8 +953,9 @@ def _invoice_email_html(iv, iss, month):
         '</div>'
     )
 
-def _send_email_resend(to, subject, html, pdf_bytes, pdf_name):
-    """Resend でPDF添付メールを送る。成功時 (True, message_id) / 失敗時 (False, error)。"""
+def _send_email_resend(to, subject, html, pdf_bytes=None, pdf_name=None):
+    """Resend でメールを送る（pdf_bytes があればPDF添付）。
+    成功時 (True, message_id) / 失敗時 (False, error)。"""
     if not RESEND_API_KEY or not INVOICE_FROM_EMAIL:
         return False, 'RESEND_API_KEY / INVOICE_FROM_EMAIL が未設定です'
     payload = {
@@ -962,11 +963,12 @@ def _send_email_resend(to, subject, html, pdf_bytes, pdf_name):
         'to': [to],
         'subject': subject,
         'html': html,
-        'attachments': [{
-            'filename': pdf_name,
-            'content': base64.b64encode(pdf_bytes).decode('ascii'),
-        }],
     }
+    if pdf_bytes is not None:
+        payload['attachments'] = [{
+            'filename': pdf_name or 'attachment.pdf',
+            'content': base64.b64encode(pdf_bytes).decode('ascii'),
+        }]
     try:
         import requests
         r = requests.post('https://api.resend.com/emails',
@@ -1017,6 +1019,68 @@ def _summarize(results):
     failed = [r for r in results if r['status'] == 'failed']
     return {'ok': not failed, 'sent': sent, 'skipped': skipped, 'failed': failed,
             'counts': {'sent': len(sent), 'skipped': len(skipped), 'failed': len(failed)}}
+
+# ─── お知らせメール（新メニュー・年末/盆休み 等）[漬物部] ─────────
+def _announcement_email_html(body, iss):
+    """お知らせメール本文（プレーンテキストをHTML化）。改行は<br>、末尾に発行元。"""
+    import html as _html
+    issuer_name = (iss or {}).get('name') or 'みかわ 漬物部'
+    phone = f'<br>TEL: {_html.escape(str(iss.get("phone")))}' if (iss or {}).get('phone') else ''
+    safe = _html.escape(body or '').replace('\n', '<br>')   # HTMLインジェクション防止
+    return (
+        '<div style="font-family:sans-serif;font-size:14px;color:#222;line-height:1.8">'
+        f'<div>{safe}</div>'
+        '<hr style="border:none;border-top:1px solid #ddd;margin:16px 0">'
+        f'<p style="font-size:12px;color:#666">{_html.escape(issuer_name)}{phone}</p>'
+        '<p style="font-size:11px;color:#999">※本メールは送信専用です。ご返信いただいてもお答えできません。</p>'
+        '</div>'
+    )
+
+@app.route('/api/announcement-recipients', methods=['GET'])
+def announcement_recipients():
+    """お知らせメールの宛先候補（取引先マスタ・有効のみ）。メール有無を付けて返す。"""
+    did = dept_id()
+    rows = sb.table('hq_channels').select('id,name,email').eq('department_id', did)\
+        .eq('active', 1).order('name').execute().data or []
+    return jsonify([{'channel_id': c['id'], 'name': c.get('name', ''),
+                     'email': (c.get('email') or '').strip()} for c in rows])
+
+@app.route('/api/announcements/send', methods=['POST'])
+def announcement_send():
+    """お知らせメールを一括送信。body: {subject, body, channel_ids:[...]}。
+    宛先は1通ずつ送る（受信者が互いのアドレスを見られないように）。"""
+    did = dept_id()
+    d = request.json or {}
+    subject = (d.get('subject') or '').strip()
+    body = (d.get('body') or '').strip()
+    if not subject or not body:
+        return jsonify({'ok': False, 'error': '件名と本文が必要です'}), 400
+    dep = get_dept(); iss = (dep.get('config') or {}).get('issuer') or {}
+    chans = sb.table('hq_channels').select('id,name,email').eq('department_id', did)\
+        .eq('active', 1).execute().data or []
+    ids = d.get('channel_ids')
+    if ids:
+        idset = {int(x) for x in ids}
+        chans = [c for c in chans if c['id'] in idset]
+    if not chans:
+        return jsonify({'ok': False, 'error': '宛先が選択されていません'}), 400
+    html_body = _announcement_email_html(body, iss)
+    results = []
+    for c in chans:
+        to = (c.get('email') or '').strip()
+        name = c.get('name', '')
+        if not to:
+            results.append({'channel_id': c['id'], 'channel_name': name,
+                            'status': 'skipped', 'reason': 'メール未登録'})
+            continue
+        ok, info = _send_email_resend(to, subject, html_body)
+        if ok:
+            results.append({'channel_id': c['id'], 'channel_name': name,
+                            'email': to, 'status': 'sent', 'message_id': info})
+        else:
+            results.append({'channel_id': c['id'], 'channel_name': name,
+                            'email': to, 'status': 'failed', 'reason': info})
+    return jsonify(_summarize(results))
 
 @app.route('/api/invoices/send', methods=['POST'])
 def invoice_send():
