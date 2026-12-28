@@ -863,7 +863,7 @@ async function renderPlanPage() {
     const dayHeaders1 = days.map((d,i)=>{
       const dt=new Date(d);
       const isToday = d===currentDate;
-      return `<th colspan="${chs.length}" style="${isToday?'background:#D4EDDA':''};border-left:2px solid var(--border)">${(dt.getMonth()+1)}/${dt.getDate()}（${DOW[i]}）</th>`;
+      return `<th colspan="${chs.length}" style="${isToday?'background:#D4EDDA':''};border-left:2px solid var(--border)">${(dt.getMonth()+1)}/${dt.getDate()}（${DOW[i]}）<button class="btn btn-secondary no-print" style="font-size:10px;padding:1px 5px;margin-left:5px" title="この日を休み（全0）にする" onclick="zeroOutPlanDay('${d}','${(dt.getMonth()+1)}/${dt.getDate()}（${DOW[i]}）')">休</button></th>`;
     }).join('');
     const dayHeaders2 = days.map(d=>
       chs.map(ch=>{
@@ -917,6 +917,7 @@ async function renderPlanPage() {
       ${isAdmin ? `<button class="btn btn-secondary btn-sm" onclick="shiftPlanWeek(-7)">◀ 前の週へ</button>
       <button class="btn btn-secondary btn-sm" onclick="shiftPlanWeek(7)">次の週へ ▶</button>` : ''}
       ${planReadOnly ? '' : `<button class="btn btn-primary btn-sm" onclick="savePlans()">💾 ${isAdmin ? '保存' : '調整保存'}</button>`}
+      ${(!planReadOnly && isDayMode) ? `<button class="btn btn-secondary btn-sm" onclick="zeroOutPlanDay('${todayDate}','${todayDate}（${DOW[todayDow]}）')">🚫 この日を休み（全0）</button>` : ''}
       ${isAdmin ? `<div style="display:flex;gap:6px;margin:0 8px;background:var(--surface2);border-radius:6px;padding:3px;border:1px solid var(--border)">
         <button class="btn btn-sm ${isDayMode?'btn-primary':'btn-secondary'}" style="padding:3px 12px" onclick="planViewMode='day';renderPlanPage()">一日</button>
         <button class="btn btn-sm ${!isDayMode?'btn-primary':'btn-secondary'}" style="padding:3px 12px" onclick="planViewMode='week';renderPlanPage()">週間</button>
@@ -1269,6 +1270,16 @@ async function savePlans() {
   dirty=false;
   showToast(`${items.length}件保存しました`);
   return true;
+}
+
+// 出荷計画：指定日を「休み（全て0）」にして保存する。
+async function zeroOutPlanDay(dateStr, label) {
+  const inputs = document.querySelectorAll(`#plan-table input[type="number"][data-date="${dateStr}"]`);
+  if (!inputs.length) { showToast('対象の入力がありません', true); return; }
+  if (!confirm(`${label||dateStr} の出荷予定を全て0（休み）にして保存します。よろしいですか？`)) return;
+  inputs.forEach(inp => { inp.value = '0'; });
+  const ok = await savePlans();
+  if (ok) renderPlanPage();
 }
 
 async function copyLastWeek(dstFrom) {
